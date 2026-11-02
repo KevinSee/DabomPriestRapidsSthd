@@ -504,6 +504,53 @@ write_csv(uc_sites,
           file = here("analysis/data/derived_data",
                       "UC_DABOM_sites_nodes.csv"))
 
+# another way to look at it
+dabom_sites <-
+  configuration |>
+  mutate(site_node = str_split_i(node, "_", 1)) |>
+  select(site_code,
+         site_node) |>
+  distinct() |>
+  filter_out(site_node %in% c("ICH",
+                              "JDA",
+                              "PRO",
+                              "JD1"),
+             site_code != site_node) |>
+  left_join(configuration) |>
+  # get the latest start / end dates
+  group_by(site_code) |>
+  mutate(still_running = if_else(sum(is.na(end_date)) > 0, T, F)) |>
+  filter((still_running &
+            is.na(end_date)) |
+           (!still_running &
+              end_date == max(end_date, na.rm = T))) |>
+  ungroup() |>
+  select(site_code,
+         site_node,
+         start_date,
+         end_date,
+         site_type,
+         site_type_name,
+         site_name,
+         site_description,
+         rkm, rkm_total) |>
+  distinct() |>
+  filter_out(site_code == "BGM",
+             site_type == "MRR") |>
+  filter_out(site_code == "SKA",
+             site_type == "MRR") |>
+  filter_out(site_code == "PRDLD1",
+             site_type == "MRR")
+
+
+dabom_sites |>
+  get_dupes(site_code)
+
+write_csv(dabom_sites,
+          file = here("analysis/data/derived_data",
+                      "UC_DABOM_PTAGIS_sites.csv"))
+
+
 # save flowlines
 st_write(flowlines,
          dsn = here("analysis/data/derived_data",
