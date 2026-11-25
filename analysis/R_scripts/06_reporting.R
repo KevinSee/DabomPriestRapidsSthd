@@ -1,7 +1,7 @@
 # Author: Kevin See
 # Purpose: format results to be saved
 # Created: 11/30/22
-# Last Modified: 1/8/26
+# Last Modified: 11/24/26
 # Notes:
 
 #-----------------------------------------------------------------
@@ -49,7 +49,7 @@ makeTableNms = function(df) {
 
 #-----------------------------------------------------------------
 # set the highest year to be included
-max_yr = 2025
+max_yr = 2026
 # max_yr = lubridate::year(lubridate::today()) - 1
 
 #-----------------------------------------------------------------
@@ -66,9 +66,10 @@ min_non0_wks = 3
 spwn_est <-
   crossing(population = c("Wenatchee",
                           "Methow"),
-           # spawn_year = 2014:max_yr) |>
+           spawn_year = 2014:max_yr) |>
            # spawn_year = 2024:max_yr) |>
-           spawn_year = max_yr) |>
+           # spawn_year = max_yr) |>
+  filter(population == "Methow") |>
   mutate(run_year = spawn_year - 1) %>%
   select(run_year, spawn_year, population) %>%
   mutate(results_list = map2(spawn_year,
@@ -269,15 +270,104 @@ spwn_est <-
 
                                  # lump all mainstem reaches together
                                  if(pop == "Methow") {
-                                   spwn_yr <- spwn_rch |>
-                                     group_by(river) |>
+                                   # which areas only have DABOM estimates?
+                                   dabom_only <-
+                                     spwn_rch |>
+                                     summarize(n_dabom = sum(type == "DABOM"),
+                                               n_other = sum(type != "DABOM"),
+                                               non_zero_redd = sum(type != "DABOM" & Hatchery + Natural > 0),
+                                               .by = c(river, location)) |>
+                                     filter(n_dabom == 1,
+                                            non_zero_redd == 0)
+
+                                   # which areas include some reach estimates?
+                                   combined <-
+                                     spwn_rch |>
+                                     summarize(n_dabom = sum(type == "DABOM"),
+                                               n_other = sum(type != "DABOM"),
+                                               non_zero_redd = sum(type != "DABOM" & Hatchery + Natural > 0),
+                                               .by = c(river, location)) |>
+                                     filter(non_zero_redd > 0)
+
+                                   spwn_yr <-
+                                     bind_rows(
+                                       combined |>
+                                         select(river,
+                                                location) |>
+                                         left_join(spwn_rch,
+                                                   by = join_by(river, location)) |>
+                                         mutate(across(c(Hatchery, Natural),
+                                                       round_half_up)) %>%
+                                         summarize(across(c(Hatchery, Natural),
+                                                          ~ sum(., na.rm = T)),
+                                                   across(ends_with("_SE"),
+                                                          ~ sqrt(sum(.^2, na.rm = T))),
+                                                   .by = c(river,
+                                                           location)),
+
+                                       dabom_only |>
+                                         select(river,
+                                                location) |>
+                                         left_join(spwn_rch |>
+                                                     filter(type == "DABOM"),
+                                                   by = join_by(river, location)) |>
+                                         select(-c(reach,
+                                                   type))) |>
+                                     rlang::set_names(nm = function(x) {
+                                       x |>
+                                         str_replace("Hatchery", "hos") |>
+                                         str_replace("Natural", "nos") |>
+                                         str_replace("SE", "se")
+                                     }) |>
+                                     rename(hos_est = hos,
+                                            nos_est = nos) |>
+                                     mutate(across(nos_lci,
+                                                   ~ if_else(is.na(.),
+                                                             qnorm(0.025, nos_est, nos_se), .)),
+                                            across(nos_uci,
+                                                   ~ if_else(is.na(.),
+                                                             qnorm(0.975, nos_est, nos_se), .)),
+                                            across(hos_lci,
+                                                   ~ if_else(is.na(.),
+                                                             qnorm(0.025, hos_est, hos_se), .)),
+                                            across(hos_uci,
+                                                   ~ if_else(is.na(.),
+                                                             qnorm(0.975, hos_est, hos_se), .)),
+                                            across(h_cv,
+                                                   ~ if_else(is.na(.),
+                                                             hos_se / hos_est, .)),
+                                            across(n_cv,
+                                                   ~ if_else(is.na(.),
+                                                             nos_se / nos_est, .))) |>
+                                     mutate(across(ends_with("lci"),
+                                                   ~ if_else(. < 0, 0, .))) |>
+                                     mutate(total_spawners = nos_est + hos_est) |>
+                                     mutate(across(river,
+                                                   recode,
+                                                   "Wenatchee" = "Wenatchee (mainstem)",
+                                                   "Methow" = "Lower Methow (mainstem)"),
+                                            across(river,
+                                                   as.factor),
+                                            across(river,
+                                                   ~ fct_relevel(.,
+                                                                 "Wenatchee (mainstem)",
+                                                                 "Lower Methow (mainstem)",
+                                                                 after = Inf))) |>
+                                     arrange(river) |>
+                                     select(river,
+                                            total_spawners,
+                                            starts_with("nos"),
+                                            starts_with("hos"))
+
+                                   # spwn_yr <-
+                                     spwn_rch |>
                                      summarize(across(c(nos_est = Natural,
                                                         hos_est = Hatchery),
                                                       ~ sum(., na.rm = T)),
                                                across(c(nos_se = Natural_SE,
                                                         hos_se = Hatchery_SE),
                                                       ~ sqrt(sum(.^2, na.rm = T))),
-                                               .groups = "drop") %>%
+                                               .by = river) %>%
                                      mutate(nos_lci = qnorm(0.025, nos_est, nos_se),
                                             nos_uci = qnorm(0.975, nos_est, nos_se),
                                             hos_lci = qnorm(0.025, hos_est, hos_se),
@@ -307,31 +397,84 @@ spwn_est <-
 
                                  # split mainstem Wenatchee into reaches above/below Tumwater
                                  if(pop == "Wenatchee") {
-                                   spwn_yr <- spwn_rch |>
-                                     group_by(river,
-                                              location) |>
-                                     summarize(across(c(nos_est = Natural,
-                                                        hos_est = Hatchery),
-                                                      ~ sum(.,
-                                                            na.rm = T)),
-                                               across(c(nos_se = Natural_SE,
-                                                        hos_se = Hatchery_SE),
-                                                      ~ sqrt(sum(.^2, na.rm = T))),
-                                               .groups = "drop") %>%
-                                     mutate(nos_lci = qnorm(0.025, nos_est, nos_se),
-                                            nos_uci = qnorm(0.975, nos_est, nos_se),
-                                            hos_lci = qnorm(0.025, hos_est, hos_se),
-                                            hos_uci = qnorm(0.975, hos_est, hos_se),
-                                            nos_cv = nos_se / nos_est,
-                                            hos_cv = hos_se / hos_est) %>%
+                                   # which areas only have DABOM estimates?
+                                   dabom_only <-
+                                     spwn_rch |>
+                                     summarize(n_dabom = sum(type == "DABOM"),
+                                               n_other = sum(type != "DABOM"),
+                                               non_zero_redd = sum(type != "DABOM" & Hatchery + Natural > 0),
+                                               .by = c(river, location)) |>
+                                     filter(n_dabom == 1,
+                                            non_zero_redd == 0)
+
+                                   # which areas include some reach estimates?
+                                   combined <-
+                                     spwn_rch |>
+                                     summarize(n_dabom = sum(type == "DABOM"),
+                                               n_other = sum(type != "DABOM"),
+                                               non_zero_redd = sum(type != "DABOM" & Hatchery + Natural > 0),
+                                               .by = c(river, location)) |>
+                                     filter(non_zero_redd > 0)
+
+
+                                   spwn_yr <-
+                                     bind_rows(
+                                       combined |>
+                                         select(river,
+                                                location) |>
+                                         left_join(spwn_rch,
+                                                   by = join_by(river, location)) |>
+                                         mutate(across(c(Hatchery, Natural),
+                                                       round_half_up)) %>%
+                                         summarize(across(c(Hatchery, Natural),
+                                                          ~ sum(., na.rm = T)),
+                                                   across(ends_with("_SE"),
+                                                          ~ sqrt(sum(.^2, na.rm = T))),
+                                                   .by = c(river,
+                                                           location)),
+
+                                       dabom_only |>
+                                         select(river,
+                                                location) |>
+                                         left_join(spwn_rch |>
+                                                     filter(type == "DABOM"),
+                                                   by = join_by(river, location)) |>
+                                         select(-c(reach,
+                                                   type))) |>
+                                     rlang::set_names(nm = function(x) {
+                                       x |>
+                                         str_replace("Hatchery", "hos") |>
+                                         str_replace("Natural", "nos") |>
+                                         str_replace("SE", "se")
+                                     }) |>
+                                     rename(hos_est = hos,
+                                            nos_est = nos) |>
+                                     mutate(across(nos_lci,
+                                                   ~ if_else(is.na(.),
+                                                             qnorm(0.025, nos_est, nos_se), .)),
+                                            across(nos_uci,
+                                                   ~ if_else(is.na(.),
+                                                             qnorm(0.975, nos_est, nos_se), .)),
+                                            across(hos_lci,
+                                                   ~ if_else(is.na(.),
+                                                             qnorm(0.025, hos_est, hos_se), .)),
+                                            across(hos_uci,
+                                                   ~ if_else(is.na(.),
+                                                             qnorm(0.975, hos_est, hos_se), .)),
+                                            across(h_cv,
+                                                   ~ if_else(is.na(.),
+                                                             hos_se / hos_est, .)),
+                                            across(n_cv,
+                                                   ~ if_else(is.na(.),
+                                                             nos_se / nos_est, .))) |>
                                      mutate(across(ends_with("lci"),
                                                    ~ if_else(. < 0, 0, .))) |>
                                      mutate(total_spawners = nos_est + hos_est) |>
                                      mutate(across(river,
-                                                   ~ recode(.,
-                                                            "Wenatchee" = "Wenatchee (mainstem)",
-                                                            "Methow" = "Lower Methow (mainstem)",
-                                                            "Lower Methow" = "Lower Methow (mainstem)")),
+                                                   ~ replace_values(.,
+                                                                    "Wenatchee" ~ "Wenatchee (mainstem)",
+                                                                    "Methow" ~ "Lower Methow (mainstem)",
+                                                                    "Lower Methow" ~ "Lower Methow (mainstem)")),
                                             across(river,
                                                    as.factor),
                                             across(river,
@@ -345,6 +488,46 @@ spwn_est <-
                                             total_spawners,
                                             starts_with("nos"),
                                             starts_with("hos"))
+
+
+                                   # spwn_yr <- spwn_rch |>
+                                   #   group_by(river,
+                                   #            location) |>
+                                   #   summarize(across(c(nos_est = Natural,
+                                   #                      hos_est = Hatchery),
+                                   #                    ~ sum(.,
+                                   #                          na.rm = T)),
+                                   #             across(c(nos_se = Natural_SE,
+                                   #                      hos_se = Hatchery_SE),
+                                   #                    ~ sqrt(sum(.^2, na.rm = T))),
+                                   #             .groups = "drop") %>%
+                                   #   mutate(nos_lci = qnorm(0.025, nos_est, nos_se),
+                                   #          nos_uci = qnorm(0.975, nos_est, nos_se),
+                                   #          hos_lci = qnorm(0.025, hos_est, hos_se),
+                                   #          hos_uci = qnorm(0.975, hos_est, hos_se),
+                                   #          nos_cv = nos_se / nos_est,
+                                   #          hos_cv = hos_se / hos_est) %>%
+                                   #   mutate(across(ends_with("lci"),
+                                   #                 ~ if_else(. < 0, 0, .))) |>
+                                   #   mutate(total_spawners = nos_est + hos_est) |>
+                                   #   mutate(across(river,
+                                   #                 ~ recode(.,
+                                   #                          "Wenatchee" = "Wenatchee (mainstem)",
+                                   #                          "Methow" = "Lower Methow (mainstem)",
+                                   #                          "Lower Methow" = "Lower Methow (mainstem)")),
+                                   #          across(river,
+                                   #                 as.factor),
+                                   #          across(river,
+                                   #                 ~ fct_relevel(.,
+                                   #                               "Wenatchee (mainstem)",
+                                   #                               "Lower Methow (mainstem)",
+                                   #                               after = Inf))) |>
+                                   #   arrange(river,
+                                   #           desc(location)) |>
+                                   #   select(river = location,
+                                   #          total_spawners,
+                                   #          starts_with("nos"),
+                                   #          starts_with("hos"))
                                  }
 
                                  spwn_yr <-
@@ -1107,6 +1290,7 @@ pop_escp <-
                            group_by(origin,
                                     population = param) %>%
                            summarise(est = median(abund),
+                                     # est = mean(abund),
                                      se = sd(abund),
                                      lci = coda::HPDinterval(coda::as.mcmc(abund))[,1],
                                      uci = coda::HPDinterval(coda::as.mcmc(abund))[,2],
@@ -1171,6 +1355,7 @@ all_escp <-
                   ends_with("ci")),
                 as.integer)) %>%
   rename(estimate = median,
+         # estimate = mean,
          se = sd) %>%
   select(-mean, -mode) |>
   # how many tags went past each location?
@@ -1761,6 +1946,7 @@ mark_grp_df <-
          spawn_year,
          population:prop_se,
          estimate = median,
+         # estimate = mean,
          se,
          lowerCI = lower_ci,
          upperCI = upper_ci)
@@ -2073,6 +2259,7 @@ priest_df <-
          `Priest SE` = `Priest Cnt SE`)
 
 # now a table for years when Rock Island was used
+if(sum(dabom_df$dam_cnt_name == "RockIsland") > 0) {
 rock_isl_df <-
   dabom_df |>
   filter(dam_cnt_name == "RockIsland") |>
@@ -2120,8 +2307,13 @@ mutate(across(origin,
     `Modelled Total` = Total,
     `Modelled Total SE` = `Total SE`,
     `Dam Method` = Dam)
+} else {
+  rock_isl_df <- NULL
+}
 
-dam_cnt_tab <- priest_df |>
+if(!is.null(rock_isl_df)) {
+dam_cnt_tab <-
+  priest_df |>
   left_join(rock_isl_df,
             by = c("Run Year",
                    "Spawn Year",
@@ -2136,6 +2328,14 @@ dam_cnt_tab <- priest_df |>
          `Total Tag Rate` = if_else(is.na(`Dam Method`),
                                     `Total Tags` / Total,
                                     `Total Tags` / `Modelled Total`))
+} else {
+  dam_cnt_tab <-
+    priest_df |>
+    mutate(`Dam Method` = NA_character_) |>
+    mutate(`Tag Rate` = `N Tags` / `Priest Est`,
+           `Total Tag Rate` = `Total Tags` / Total)
+}
+
 
 #-----------------------------------------------------------------
 # put together in a list to save / write to Excel
@@ -2212,8 +2412,8 @@ save_list <- list(
                   digits = 3)),
 
   "Tag Summary" = tag_df |>
-    mutate(across(where(is.logical),
-                  as.character)) |>
+    # mutate(across(where(is.logical),
+    #               as.character)) |>
     mutate(across(ends_with("Year"),
                   as.integer)),
 
@@ -2305,17 +2505,19 @@ save_list <- list(
 #-----------------------------------------------------------------
 # actually save entire file
 write_xlsx(x = save_list,
-           path = paste0("T:/DFW-Team FP Upper Columbia Escapement - General/",
-                         "UC_Sthd/estimates/",
-                         "UC_STHD_Model_Output",
-                         # "_", format(today(), "%Y%m%d"),
-                         ".xlsx"))
+           path = file.path("T:",
+                            "DFW-Team FP Upper Columbia Escapement - General",
+                            "UC_Sthd",
+                            "estimates",
+                            paste0("UC_STHD_Model_Output",
+                                   # "_", format(today(), "%Y%m%d"),
+                                   ".xlsx")))
 
 #--------------------------------------------------------------
 # read in previous estimates, add latest year to them
 
 # what year are we overwriting or adding?
-yr = 2025
+yr = 2026
 
 library(readxl)
 output_path <- paste0("T:/DFW-Team FP Upper Columbia Escapement - General/",
@@ -2348,6 +2550,21 @@ lst_one_yr <- save_list |>
 
 
 identical(names(previous_output), names(lst_one_yr))
+for(i in 1:length(previous_output)) {
+  # cat(paste(names(previous_output)[i],
+  #           "\n",
+  #           # identical(names(previous_output[[i]]), names(lst_one_yr[[i]])),
+  #           sum(!names(lst_one_yr[[i]]) %in% names(previous_output[[i]])),
+  #           "\n"))
+
+  if(sum(!names(lst_one_yr[[i]]) %in% names(previous_output[[i]])) > 0) {
+    cat(paste(names(previous_output)[i],
+              "sheet",
+              i,
+              "\n"))
+  }
+}
+
 
 save_list_new = vector("list",
                    length = length(previous_output))
