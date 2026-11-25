@@ -960,9 +960,9 @@ for(yr in 2011:2023) {
                 mutate(total_tags = sum(n_tags)),
               by = "origin") |>
     mutate(across(origin,
-                  recode,
-                  "H" = "Hatchery",
-                  "W" = "Natural")) |>
+                  ~ recode_values(.,
+                                  "H" ~ "Hatchery",
+                                  "W" ~ "Natural"))) |>
     rlang::set_names(nm = function(x) {
       x |>
         str_replace("_", " ") |>
@@ -1018,7 +1018,8 @@ for(yr in 2011:2023) {
                                         `Total Tags` / Total,
                                         `Total Tags` / `Modelled Total`))
   } else {
-    priest_tag_rate %<>%
+    priest_tag_rate <-
+      priest_tag_rate |>
       mutate(`Dam Method` = "Priest Rapids") %>%
       relocate(c(`N Tags`,
                  `Total Tags`),
