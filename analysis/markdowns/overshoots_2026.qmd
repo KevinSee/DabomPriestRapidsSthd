@@ -120,7 +120,7 @@ gen_df <-
                 "data", 
                 "derived_data", 
                 gen_file_nm)) |> 
-    filter(spawn_year == yr) |> 
+  filter(spawn_year == yr) |> 
   # drop any row with no PIT tag number
   filter_out(is.na(pit_tag)) |> 
   # flip any PIT tag that's marked as the "secondary" PIT tag in the bio data
